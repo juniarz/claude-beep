@@ -7,6 +7,7 @@ const fs = require("fs");
 const PORT = process.env.PORT || 8765;
 const SECRET = process.env.CLAUDE_ALERT_SECRET;
 const SOUND = process.env.CLAUDE_ALERT_SOUND || "/System/Library/Sounds/Glass.aiff";
+const DONE_SOUND = process.env.CLAUDE_ALERT_DONE_SOUND || "/System/Library/Sounds/Basso.aiff";
 const PIDFILE = "/tmp/claude_permission_alarm.pid";
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
@@ -114,6 +115,10 @@ function isAlarmRunning() {
   return pid && isRunning(pid);
 }
 
+function playDoneSound() {
+  spawn("bash", ["-lc", `afplay "${DONE_SOUND}"`], { stdio: "ignore" });
+}
+
 const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && req.url === "/claude-alert/start") {
@@ -129,10 +134,11 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/claude-alert/stop") {
     if (isAlarmRunning()) {
       stopAlarm();
-      await sendTelegramMessage(
-        `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
-      );
     }
+    playDoneSound();
+    await sendTelegramMessage(
+      `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
+    );
     res.writeHead(200);
     return res.end("stopped");
   }
@@ -141,6 +147,7 @@ const server = http.createServer(async (req, res) => {
     if (isAlarmRunning()) {
       stopAlarm();
     }
+    playDoneSound();
     await sendTelegramMessage(
       `🏁 *Claude Command Completed*\n\nAll done. No more waiting.`
     );
@@ -157,7 +164,31 @@ const server = http.createServer(async (req, res) => {
   res.end("not found");
 });
 
-server.listen(PORT, "0.0.0.0", () => {
-  stopAlarm();
-  console.log(`Claude alert server listening on http://0.0.0.0:${PORT}`);
+function killPort() {
+  return new Promise((resolve) => {
+    const proc = spawn("lsof", ["-ti", `:${PORT}`, "-sTCP:LISTEN"]);
+    let pids = "";
+    proc.stdout.on("data", (data) => (pids += data));
+    proc.on("close", () => {
+      const pidsList = pids
+        .trim()
+        .split("\n")
+        .map((p) => parseInt(p, 10))
+        .filter((p) => p && p !== process.pid);
+      for (const p of pidsList) {
+        try {
+          process.kill(p, "SIGKILL");
+          console.log(`Killed process ${p} on port ${PORT}`);
+        } catch {}
+      }
+      resolve();
+    });
+  });
+}
+
+killPort().then(() => {
+  server.listen(PORT, "0.0.0.0", () => {
+    stopAlarm();
+    console.log(`Claude alert server listening on http://0.0.0.0:${PORT}`);
+  });
 });
