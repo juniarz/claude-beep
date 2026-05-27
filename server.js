@@ -135,7 +135,6 @@ const server = http.createServer(async (req, res) => {
     if (isAlarmRunning()) {
       stopAlarm();
     }
-    playDoneSound();
     await sendTelegramMessage(
       `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
     );
