@@ -7,12 +7,15 @@ const fs = require("fs");
 const PORT = process.env.PORT || 8765;
 const SECRET = process.env.CLAUDE_ALERT_SECRET;
 const SOUND = process.env.CLAUDE_ALERT_SOUND || "/System/Library/Sounds/Glass.aiff";
-const DONE_SOUND = process.env.CLAUDE_ALERT_DONE_SOUND || "/System/Library/Sounds/Basso.aiff";
+const DONE_SOUND = process.env.CLAUDE_ALERT_DONE_SOUND || "/System/Library/Sounds/Hero.aiff";
 const PIDFILE = "/tmp/claude_permission_alarm.pid";
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+const TELEGRAM_DELAY = parseInt(process.env.CLAUDE_ALERT_TELEGRAM_DELAY, 10) || 60000;
 
 let loopProc = null;
+let startTelegramTimer = null;
+let startCount = 0;
 
 function isRunning(pid) {
   try {
@@ -123,9 +126,14 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "POST" && req.url === "/claude-alert/start") {
     if (startAlarm()) {
-      await sendTelegramMessage(
-        `🔔 *Claude Permission Alert Started*\n\nYour Claude Code is waiting for permission — tap approve!`
-      );
+      startCount++;
+      if (startTelegramTimer) clearTimeout(startTelegramTimer);
+      startTelegramTimer = setTimeout(async () => {
+        startTelegramTimer = null;
+        await sendTelegramMessage(
+          `🔔 *Claude Permission Alert Started*\n\nYour Claude Code is waiting for permission — tap approve!`
+        );
+      }, TELEGRAM_DELAY);
     }
     res.writeHead(200);
     return res.end("started");
@@ -135,9 +143,12 @@ const server = http.createServer(async (req, res) => {
     if (isAlarmRunning()) {
       stopAlarm();
     }
-    await sendTelegramMessage(
-      `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
-    );
+    if (startCount > 0) {
+      await sendTelegramMessage(
+        `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
+      );
+    }
+    startCount = Math.max(0, startCount - 1);
     res.writeHead(200);
     return res.end("stopped");
   }
@@ -145,6 +156,11 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && req.url === "/claude-alert/done") {
     if (isAlarmRunning()) {
       stopAlarm();
+    }
+    startCount = 0;
+    if (startTelegramTimer) {
+      clearTimeout(startTelegramTimer);
+      startTelegramTimer = null;
     }
     playDoneSound();
     await sendTelegramMessage(
