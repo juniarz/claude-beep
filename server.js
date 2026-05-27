@@ -6,12 +6,15 @@ const fs = require("fs");
 
 const PORT = process.env.PORT || 8765;
 const SECRET = process.env.CLAUDE_ALERT_SECRET;
-const SOUND = process.env.CLAUDE_ALERT_SOUND || "/System/Library/Sounds/Glass.aiff";
-const DONE_SOUND = process.env.CLAUDE_ALERT_DONE_SOUND || "/System/Library/Sounds/Hero.aiff";
+const SOUND =
+  process.env.CLAUDE_ALERT_SOUND || "/System/Library/Sounds/Glass.aiff";
+const DONE_SOUND =
+  process.env.CLAUDE_ALERT_DONE_SOUND || "/System/Library/Sounds/Hero.aiff";
 const PIDFILE = "/tmp/claude_permission_alarm.pid";
 const TELEGRAM_TOKEN = process.env.TELEGRAM_TOKEN;
 const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
-const TELEGRAM_DELAY = parseInt(process.env.CLAUDE_ALERT_TELEGRAM_DELAY, 10) || 60000;
+const TELEGRAM_DELAY =
+  parseInt(process.env.CLAUDE_ALERT_TELEGRAM_DELAY, 10) || 60000;
 
 let loopProc = null;
 let startTelegramTimer = null;
@@ -45,18 +48,63 @@ function clearPid() {
 }
 
 let telegramMsgId = null;
+const startMessageIds = [];
 
-function sendTelegramMessage(text) {
-  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return null;
-  const url = new URL(`https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`);
+function deleteTelegramMessage(messageId) {
+  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return false;
+  const url = new URL(
+    `https://api.telegram.org/bot${TELEGRAM_TOKEN}/deleteMessage`,
+  );
   const body = JSON.stringify({
     chat_id: TELEGRAM_CHAT_ID,
-    text: text,
-    parse_mode: "Markdown"
+    message_id: messageId,
   });
   const opts = {
     method: "POST",
-    headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+    },
+  };
+  return new Promise((resolve) => {
+    const req = https.request(url, opts, (res) => {
+      let data = "";
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => {
+        if (res.statusCode !== 200) {
+          console.error(`Telegram delete failed (${res.statusCode}): ${data}`);
+          resolve(false);
+        } else {
+          console.log("Telegram message deleted:", messageId);
+          resolve(true);
+        }
+      });
+    });
+    req.on("error", (err) => {
+      console.error("Telegram delete error:", err.message);
+      resolve(false);
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+function sendTelegramMessage(text) {
+  if (!TELEGRAM_TOKEN || !TELEGRAM_CHAT_ID) return null;
+  const url = new URL(
+    `https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage`,
+  );
+  const body = JSON.stringify({
+    chat_id: TELEGRAM_CHAT_ID,
+    text: text,
+    parse_mode: "Markdown",
+  });
+  const opts = {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+    },
   };
   return new Promise((resolve) => {
     const req = https.request(url, opts, (res) => {
@@ -87,10 +135,14 @@ function startAlarm() {
   const existingPid = readPid();
   if (existingPid && isRunning(existingPid)) return false;
 
-  loopProc = spawn("bash", ["-lc", `while true; do afplay "${SOUND}"; sleep 1; done`], {
-    detached: true,
-    stdio: "ignore"
-  });
+  loopProc = spawn(
+    "bash",
+    ["-lc", `while true; do afplay "${SOUND}"; sleep 1; done`],
+    {
+      detached: true,
+      stdio: "ignore",
+    },
+  );
 
   loopProc.unref();
   writePid(loopProc.pid);
@@ -123,16 +175,16 @@ function playDoneSound() {
 }
 
 const server = http.createServer(async (req, res) => {
-
   if (req.method === "POST" && req.url === "/claude-alert/start") {
     if (startAlarm()) {
       startCount++;
       if (startTelegramTimer) clearTimeout(startTelegramTimer);
       startTelegramTimer = setTimeout(async () => {
         startTelegramTimer = null;
-        await sendTelegramMessage(
-          `🔔 *Claude Permission Alert Started*\n\nYour Claude Code is waiting for permission — tap approve!`
+        const msgId = await sendTelegramMessage(
+          `🔔 *Claude Permission Request Alert*`,
         );
+        if (msgId) startMessageIds.push(msgId);
       }, TELEGRAM_DELAY);
     }
     res.writeHead(200);
@@ -140,15 +192,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && req.url === "/claude-alert/stop") {
-    if (isAlarmRunning()) {
-      stopAlarm();
-    }
     if (startCount > 0) {
-      await sendTelegramMessage(
-        `✅ *Alert Stopped*\n\nPermission was granted (or you gave up).`
-      );
+      const msgId = startMessageIds.pop();
+      if (msgId) await deleteTelegramMessage(msgId);
     }
     startCount = Math.max(0, startCount - 1);
+    if (startCount === 0 && isAlarmRunning()) {
+      stopAlarm();
+    }
     res.writeHead(200);
     return res.end("stopped");
   }
@@ -163,9 +214,7 @@ const server = http.createServer(async (req, res) => {
       startTelegramTimer = null;
     }
     playDoneSound();
-    await sendTelegramMessage(
-      `🏁 *Claude Command Completed*\n\nAll done. No more waiting.`
-    );
+    await sendTelegramMessage(`🏁 *All done. No more waiting.*`);
     res.writeHead(200);
     return res.end("done");
   }
